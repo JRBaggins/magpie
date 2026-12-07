@@ -2234,6 +2234,28 @@ func codexIn(at place) *Agent {
 				}
 				took = true
 			}
+			// a desktop catalog written beside the sign-in (deskList), or a
+			// dangling model_catalog_json naming magpie's list after the
+			// provider or base URL is already gone: delete the key before the
+			// file so Codex never sees a missing catalog path on startup
+			if c := get("model_catalog_json"); deskCatalog(c) {
+				if err := edit.DelTOMLTop(path, "model_catalog_json"); err != nil {
+					return false, err
+				}
+				if stashShared()[at.key("codex.desk_at")] != "" {
+					stash(map[string]string{at.key("codex.desk_at"): ""})
+				}
+				if err := os.Remove(deskPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return false, err
+				}
+				took = true
+			} else if ownCatalog(c) {
+				if err := edit.DelTOMLTop(path, "model_catalog_json"); err != nil {
+					return false, err
+				}
+				dropList()
+				took = true
+			}
 			return took, nil
 		},
 		OwnVia: codexOwnViaMagpie,

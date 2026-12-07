@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -82,4 +83,119 @@ func TestCodexLeftoversLeaveTheUsersOwn(t *testing.T) {
 	if cfg := read(); cfg != config {
 		t.Fatalf("the user's own config changed:\n%s", cfg)
 	}
+}
+
+// A desktop model catalog left behind beside a ChatGPT sign-in (or a dangling
+// model_catalog_json naming magpie's catalog after its file or base URL is
+// already gone) must also be removed at uninstall when the marks are gone,
+// otherwise Codex keeps showing dead magpie models or refuses to load
+// config.toml ("No such file or directory (os error 2)"). A catalog of the
+// user's own stays untouched.
+func TestCodexCatalogLeftoversGoAtUninstallWithoutTheMarks(t *testing.T) {
+	t.Run("beside_with_desktop_catalog_file", func(t *testing.T) {
+		home, read := codexHome(t, `{"tokens":{"access_token":"x","id_token":"x.e30.x"}}`,
+			"model = \"gpt-5.4\"\nopenai_base_url = \""+codexGatewayURL()+"\"\n\n"+
+				"[model_providers.magpie]\nname = \"magpie\"\nbase_url = \""+codexGatewayURL()+"\"\nwire_api = \"responses\"\n")
+		dir := filepath.Join(home, ".codex")
+		desk := filepath.Join(dir, "magpie-desktop-models.json")
+		if err := os.WriteFile(desk, []byte(`{"models":[]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Single-quoted literal string as Codex Desktop rewrites config.toml.
+		cfgPath := filepath.Join(dir, "config.toml")
+		if err := os.WriteFile(cfgPath, []byte("model = 'gpt-5.4'\nmodel_catalog_json = '"+desk+"'\nopenai_base_url = '"+codexGatewayURL()+"'\n\n"+
+			"[model_providers.magpie]\nname = 'magpie'\nbase_url = '"+codexGatewayURL()+"'\nwire_api = 'responses'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if codex(home).Wired() {
+			t.Fatalf("read as connected with no marks of magpie's:\n%s", read())
+		}
+		if took, err := TakeCodexLeftovers(); err != nil || !took {
+			t.Fatalf("took %v, err %v", took, err)
+		}
+		cfg := read()
+		if strings.Contains(cfg, "openai_base_url") || strings.Contains(cfg, "model_catalog_json") {
+			t.Fatalf("magpie's base URL or desktop catalog left:\n%s", cfg)
+		}
+		if _, err := os.Stat(desk); !os.IsNotExist(err) {
+			t.Fatalf("magpie's desktop catalog file still on disk: %v", err)
+		}
+		if !strings.Contains(cfg, "model = 'gpt-5.4'") || !strings.Contains(cfg, "[model_providers.magpie]") {
+			t.Fatalf("Codex's own keys or provider table disturbed:\n%s", cfg)
+		}
+		if took, err := TakeCodexLeftovers(); err != nil || took {
+			t.Fatalf("took again: %v, %v", took, err)
+		}
+	})
+
+	t.Run("dangling_missing_desktop_catalog", func(t *testing.T) {
+		home, read := codexHome(t, `{"tokens":{"access_token":"x","id_token":"x.e30.x"}}`, "model = \"gpt-5.4\"\n")
+		dir := filepath.Join(home, ".codex")
+		desk := filepath.Join(dir, "magpie-desktop-models.json")
+		cfgPath := filepath.Join(dir, "config.toml")
+		if err := os.WriteFile(cfgPath, []byte("model = 'gpt-5.4'\nmodel_catalog_json = '"+desk+"'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if took, err := TakeCodexLeftovers(); err != nil || !took {
+			t.Fatalf("took %v, err %v", took, err)
+		}
+		cfg := read()
+		if strings.Contains(cfg, "model_catalog_json") {
+			t.Fatalf("dangling desktop catalog key left:\n%s", cfg)
+		}
+		if !strings.Contains(cfg, "model = 'gpt-5.4'") {
+			t.Fatalf("Codex's own model disturbed:\n%s", cfg)
+		}
+		if took, err := TakeCodexLeftovers(); err != nil || took {
+			t.Fatalf("took again: %v, %v", took, err)
+		}
+	})
+
+	t.Run("dangling_missing_provider_catalog", func(t *testing.T) {
+		home, read := codexHome(t, "", "model = \"gpt-5.4\"\n")
+		dir := filepath.Join(home, ".codex")
+		cat := filepath.Join(dir, "magpie-models.json")
+		cfgPath := filepath.Join(dir, "config.toml")
+		if err := os.WriteFile(cfgPath, []byte("model = 'gpt-5.4'\nmodel_catalog_json = '"+cat+"'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if took, err := TakeCodexLeftovers(); err != nil || !took {
+			t.Fatalf("took %v, err %v", took, err)
+		}
+		cfg := read()
+		if strings.Contains(cfg, "model_catalog_json") {
+			t.Fatalf("dangling provider catalog key left:\n%s", cfg)
+		}
+		if !strings.Contains(cfg, "model = 'gpt-5.4'") {
+			t.Fatalf("Codex's own model disturbed:\n%s", cfg)
+		}
+		if took, err := TakeCodexLeftovers(); err != nil || took {
+			t.Fatalf("took again: %v, %v", took, err)
+		}
+	})
+
+	t.Run("keeps_users_own_catalog", func(t *testing.T) {
+		home, read := codexHome(t, `{"tokens":{"access_token":"x","id_token":"x.e30.x"}}`,
+			"model = \"gpt-5.4\"\nopenai_base_url = \""+codexGatewayURL()+"\"\nmodel_catalog_json = \"mine.json\"\n")
+		mine := filepath.Join(home, ".codex", "mine.json")
+		if err := os.WriteFile(mine, []byte(`{"models":[]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if took, err := TakeCodexLeftovers(); err != nil || !took {
+			t.Fatalf("took %v, err %v", took, err)
+		}
+		cfg := read()
+		if strings.Contains(cfg, "openai_base_url") {
+			t.Fatalf("magpie's base URL left:\n%s", cfg)
+		}
+		if !strings.Contains(cfg, `model_catalog_json = "mine.json"`) {
+			t.Fatalf("the user's own catalog key was removed:\n%s", cfg)
+		}
+		if _, err := os.Stat(mine); err != nil {
+			t.Fatalf("the user's own catalog file was disturbed: %v", err)
+		}
+		if took, err := TakeCodexLeftovers(); err != nil || took {
+			t.Fatalf("took again: %v, %v", took, err)
+		}
+	})
 }
